@@ -14,7 +14,7 @@ SRC_URI = "git://github.com/gnuradio/gnuradio4-studio.git;protocol=https;branch=
            "
 
 PV = "0.1.0+git"
-SRCREV = "fbb3ac2fa8b917a4caf48ef203ca7326aa4902b0"
+SRCREV = "688ec3a23cad1d5e0f7ec4b5b6ac26229ae8c6f0"
 
 S = "${UNPACKDIR}/blocks"
 
@@ -36,11 +36,12 @@ DEPENDS = "gnuradio4-core gnuradio4-blocks cpp-httplib openssl boost"
 # ENABLE_TESTING is this project's own (non-standard) gate for its test/
 # subdirectory; it defaults OFF (no CTest/BUILD_TESTING here), matching the
 # other gnuradio4-* recipes' EXTRA_OECMAKE convention. Turning it on builds
-# the qa_* binaries (blocks/studio/test) that do_install_ptest below stages.
-EXTRA_OECMAKE = "-DENABLE_TESTING=ON"
+# the qa_* binaries (blocks/studio/test) that do_install_ptest below stages,
+# so turn it on only for ptest.
+EXTRA_OECMAKE = "-DENABLE_TESTING=${@bb.utils.contains('DISTRO_FEATURES', 'ptest', 'ON', 'OFF', d)}"
 
 # EXTRA_OECMAKE above already builds the qa_* test binaries (part of the
-# default ninja "all" target as a side effect of -DENABLE_TESTING=ON), so
+# default ninja "all" target as a side effect of ENABLE_TESTING), so
 # do_compile_ptest needs no override -- just stage them for run-ptest.
 do_install_ptest() {
     install -d ${D}${PTEST_PATH}/studio/test
@@ -53,7 +54,7 @@ do_install_ptest() {
 # otherwise claim it into the -dev package. Same pattern as gnuradio4-core
 # and gnuradio4-blocks.
 FILES_SOLIBSDEV = ""
-FILES:${PN} += "${libdir}/libGr4StudioBlocksPlugin.so"
+FILES:${PN} += "${libdir}/gnuradio-4/plugins/libGr4StudioBlocksPlugin.so"
 
 # The block-registration code generator (gnuradio_4_0_parse_registrations)
 # bakes the absolute build-time source path into #include lines and comments

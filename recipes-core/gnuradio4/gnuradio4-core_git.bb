@@ -10,27 +10,37 @@ SRC_URI = "git://github.com/gnuradio/gnuradio4-core.git;protocol=https;branch=ma
 
 # Modify these as desired
 PV = "1.0+git"
-SRCREV = "86457be1e42c981b8d45e78e06cbf313b7f9e730"
+SRCREV = "096b46eb597675531c4727751b1ff0e28a74900d"
 
 # NOTE: unable to map the following CMake package dependencies: TBB ut httplib Python3
 inherit cmake pkgconfig ptest
-DEPENDS = "boost-ext-ut vir-simd cpp-httplib"
+DEPENDS = "boost-ext-ut magic-enum vir-simd cpp-httplib"
 
-# Specify any options you want to pass to cmake using EXTRA_OECMAKE:
-# WARNINGS_AS_ERRORS (default ON upstream) bakes -Werror plus a large
-# pedantic warning set into the INTERFACE_COMPILE_OPTIONS of the exported
-# gnuradio4::gnuradio-options target, which every downstream consumer
-# (gnuradio4-blocks, gnuradio4-incubator, gnuradio4-control-plane, ...)
-# transitively links against. That means -Werror applies not just to this
-# project's own code but to any header a consumer happens to include,
-# evaluated against whatever GCC version is in use -- e.g. it turned GCC 16
-# false positives inside vendored httplib.h/boost::beast headers into a hard
-# build failure for gnuradio4-control-plane. Disable it here so it never
-# leaks into consumers' builds.
-EXTRA_OECMAKE = "-DENABLE_TESTING=ON -DGR_DATA_CACHE_DIR=/var/lib/gnuradio4/cache -DWARNINGS_AS_ERRORS=OFF"
+# WARNINGS_AS_ERRORS (default ON upstream) adds -Werror to this project's
+# own build only; upstream keeps its warning flags out of the installed
+# gnuradio4::gnuradio-options target. Turn it off so a new compiler's
+# warnings don't fail the build.
+# Build the qa_* tests only for ptest.
+EXTRA_OECMAKE = "-DENABLE_TESTING=${@bb.utils.contains('DISTRO_FEATURES', 'ptest', 'ON', 'OFF', d)} -DWARNINGS_AS_ERRORS=OFF"
+
+# Upstream caps ninja with its own compile_pool (GR_BUILD_PARALLEL_LEVEL,
+# default 6) to bound peak memory, and ignores PARALLEL_MAKE. Size it from
+# PARALLEL_MAKE and the host's memory instead, allowing 8 GB per job
+# (qa_SchedulerLifecycle.cpp peaks at 7.4 GB). See gnuradio4-jobs.inc.
+require gnuradio4-jobs.inc
+EXTRA_OECMAKE += "-DGR_BUILD_PARALLEL_LEVEL=${@gr4_jobs(d, 8)}"
+
+# gr::kCacheLine falls back to std::hardware_destructive_interference_size,
+# which GCC reports as 32 on riscv64. The default allocator then only gives
+# 32-byte alignment, but the FFT code and qa_MemoryAllocators/qa_buffer
+# require 64 (and the U54 cores have 64-byte cache lines). The value is
+# exported as an INTERFACE define to consumers of the CMake package, and in
+# gnuradio4.pc's Cflags for pkg-config consumers (gnuradio4-studio-blocks).
+EXTRA_OECMAKE:append:riscv64 = " -DGR_CACHE_LINE_SIZE=64"
+
 CXXFLAGS += " -Wno-psabi"
 
-RDEPENDS:${PN}-dev += "vir-simd-dev"
+RDEPENDS:${PN}-dev += "magic-enum-dev vir-simd-dev"
 
 FILES:${PN}-dev += "${libdir}/GnuRadioBlockLib"
 
@@ -54,9 +64,15 @@ FILES:${PN} += "${libdir}/libgnuradio-blocklib-core.so ${libdir}/libgnuradio-plu
 INSANE_SKIP:${PN}-dev += "buildpaths"
 INSANE_SKIP:${PN}-staticdev += "buildpaths"
 
+# The core/test/plugins fixtures installed for qa_PluginGlobalDefault are
+# built from .cpp files the block-registration code generator writes with
+# the absolute build-time source path in #include lines and comments; those
+# end up in the debug-source package (same as gnuradio4-blocks).
+INSANE_SKIP:${PN}-src += "buildpaths"
+
 # EXTRA_OECMAKE above already builds the qa_* unit test binaries (part of the
 # default ninja "all" target under core/test and meta/test) as a side effect
-# of -DENABLE_TESTING=ON, so do_compile_ptest needs no override -- just stage
+# of ENABLE_TESTING, so do_compile_ptest needs no override -- just stage
 # the already-built binaries for run-ptest.
 do_install_ptest() {
     install -d ${D}${PTEST_PATH}/core/test ${D}${PTEST_PATH}/meta/test
@@ -73,14 +89,23 @@ do_install_ptest() {
     # them, and those fixtures are never installed alongside the ptest
     # binaries. qa_SharedObjectState is excluded for the same reason: every
     # case loads the cross_object_library fixture from TESTS_BINARY_PATH.
+    # qa_DeviceListing and qa_ErasedRuntime load plugin fixtures from
+    # TESTS_BINARY_PATH too.
     # (qa_SchedulerLifecycle's cases that need that fixture are compiled out
     # by 0002-qa_SchedulerLifecycle-build-without-the-cross-object.patch.)
     for t in ${B}/core/test/qa_*; do
         case $(basename ${t}) in
-            qa_SubGraphAssets|qa_PluginBlockLibrary|qa_PluginRegistration|qa_PluginAbiVersion|qa_SharedObjectState) continue ;;
+            qa_SubGraphAssets|qa_PluginBlockLibrary|qa_PluginRegistration|qa_PluginAbiVersion|qa_SharedObjectState| \
+            qa_DeviceListing|qa_ErasedRuntime) continue ;;
         esac
         install -m 0755 ${t} ${D}${PTEST_PATH}/core/test/
     done
+
+    # qa_PluginGlobalDefault loads the core/test/plugins fixtures from
+    # ../plugins, relative to the empty directory ctest runs it in
+    # (global_default_cwd); run-ptest runs it there the same way.
+    install -d ${D}${PTEST_PATH}/core/test/plugins ${D}${PTEST_PATH}/core/test/global_default_cwd
+    install -m 0755 ${B}/core/test/plugins/lib*.so ${D}${PTEST_PATH}/core/test/plugins/
     install -m 0755 ${B}/meta/test/qa_* ${D}${PTEST_PATH}/meta/test/
 }
 

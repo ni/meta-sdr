@@ -8,14 +8,17 @@ LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=b2d3fb84bc5ba2e8e9f06a3100f1e458"
 
 SRC_URI = "git://github.com/gnuradio/gnuradio4-blocks.git;protocol=https;branch=main \
-           file://0001-sdr-let-the-tests-find-their-soapy-directories-outsi.patch \
-           file://0002-examples-let-qa_ExampleGraphs-find-the-installed-gra.patch \
+           file://0001-sdr-the-Soapy-tests-read-their-module-directory-and-.patch \
+           file://0002-Atan2-bound-the-tail-copies-by-the-vector-width.patch \
+           file://0003-Unary-bound-the-tail-copy-by-the-vector-width.patch \
+           file://0004-sdr-a-hardware-run-of-qa_SoapyIntegration-needs-the-.patch \
            file://run-ptest \
+           file://gen-graph-tests.py \
            "
 
 # Modify these as desired
 PV = "1.0+git"
-SRCREV = "13e2356243187b1eb34fa5f3996257ddc3579c5b"
+SRCREV = "c229e06c1566e5ef1fe11857b1308dfb3b5c973e"
 
 # NOTE: unable to map the following CMake package dependencies: ut SoapySDR httplib gnuradio4 GnuRadioBlockLib
 inherit cmake pkgconfig ptest
@@ -24,23 +27,36 @@ inherit cmake pkgconfig ptest
 # gnuradio4Library package) used to be the separate gnuradio4-library
 # recipe; upstream now builds it in-tree under library/ and installs it
 # from here.
-DEPENDS = "boost-ext-ut gnuradio4-core cpp-httplib"
+DEPENDS = "boost-ext-ut gnuradio4-core magic-enum vir-simd cpp-httplib"
 
-# Specify any options you want to pass to cmake using EXTRA_OECMAKE:
-# ENABLE_TESTING defaults to ON upstream, so the blocks/*/test/qa_* and
-# library/algorithm/test/qa_* binaries below are already built by the
-# ordinary do_compile as a side effect -- nothing to add here.
-#
-# qa_ExampleGraphs' install-layout case reads the example graphs from
-# GR4_EXAMPLE_GRAPHS_TEST_DIR (added by the 0002 patch), which defaults to
-# a ctest install prefix in the build tree; point it at where ${PN}
-# installs them on the target.
-EXTRA_OECMAKE = "-DGR4_EXAMPLE_GRAPHS_TEST_DIR=${datadir}/gnuradio-4.0/examples"
+# ENABLE_TESTING (default ON upstream) builds the blocks/*/test/qa_* and
+# library/algorithm/test/qa_* binaries do_install_ptest stages, as part of the
+# ordinary do_compile. Build them only for ptest; the testing blocks and
+# headers other recipes' tests use are installed either way.
+EXTRA_OECMAKE += "-DENABLE_TESTING=${@bb.utils.contains('DISTRO_FEATURES', 'ptest', 'ON', 'OFF', d)}"
 
-# Upstream builds with -Werror -Wcast-align. SimdFFT.hpp casts float*/double*
-# to simd<T, _Fixed<4>>*, which GCC only warns about on strict-alignment
-# targets such as riscv64, so the build breaks there but not on x86/arm.
-TARGET_CXXFLAGS:append:riscv64 = " -Wno-error=cast-align"
+# gr_add_graph_test() registers the graph-file tests only when it finds
+# rungraph under the core installation, and the recipe-sysroot holds no
+# target binaries, so a cross build registers none. Hand it the path rungraph
+# has on the target: find_program() does not search when the variable is
+# already set. do_install_ptest turns the registered cases into a list
+# run-ptest runs.
+EXTRA_OECMAKE += "-D_rungraph=${bindir}/rungraph"
+
+# Upstream caps ninja with its own job pools to bound peak memory, and
+# ignores PARALLEL_MAKE: compile_pool (GR_BUILD_PARALLEL_LEVEL, default 4)
+# for ordinary sources and gr4_heavy_compile (GR_HEAVY_COMPILE_JOBS,
+# default 1) for every qa_* test TU. With width 1 the ~200 test TUs
+# compile one after another and set the length of do_compile. Size
+# compile_pool from PARALLEL_MAKE, and the heavy pool from PARALLEL_MAKE
+# and the host's memory, allowing 6 GB per test TU (qa_SoapyIntegration.cpp
+# peaks at 5.0 GB). See gnuradio4-jobs.inc. Total concurrency is still
+# bounded by ninja's -j (PARALLEL_MAKE).
+require gnuradio4-jobs.inc
+GR4_BLOCKS_JOBS = "${@oe.utils.parallel_make(d) or 1}"
+GR4_BLOCKS_HEAVY_JOBS = "${@gr4_jobs(d, 6)}"
+EXTRA_OECMAKE += "-DGR_BUILD_PARALLEL_LEVEL=${GR4_BLOCKS_JOBS} \
+                  -DGR_HEAVY_COMPILE_JOBS=${GR4_BLOCKS_HEAVY_JOBS}"
 
 # GR4_ENABLE_SDR (default OFF upstream) gates the find_package(SoapySDR)
 # call in CMakeLists.txt, which in turn gates blocks/sdr's `if(TARGET
@@ -50,13 +66,13 @@ TARGET_CXXFLAGS:append:riscv64 = " -Wno-error=cast-align"
 # to match upstream and avoid silently growing every image's DEPENDS;
 # enable with PACKAGECONFIG:append:pn-gnuradio4-blocks = " soapysdr".
 #
-# qa_SoapyRaiiWrapper and qa_SoapyIntegration compile in the directory they
-# point SOAPY_SDR_PLUGIN_PATH/SOAPY_SDR_ROOT at (soapy_modules and
-# soapy_empty_root) and override the environment with it, so point
-# GR_SDR_TEST_RUNTIME_DIR (added by the 0001 patch) at where
-# do_install_ptest puts those directories rather than the build tree.
+# qa_SoapySource, qa_SoapyRaiiWrapper and qa_SoapyIntegration read the
+# loopback module's directory and an empty SoapySDR root from
+# GR_SDR_TEST_SOAPY_MODULE_DIR and GR_SDR_TEST_SOAPY_EMPTY_ROOT (the 0001
+# patch; upstream compiles in build-tree paths). run-ptest sets them to where
+# do_install_ptest puts soapy_modules and soapy_empty_root.
 PACKAGECONFIG ??= ""
-PACKAGECONFIG[soapysdr] = "-DGR4_ENABLE_SDR=ON -DGR_SDR_TEST_RUNTIME_DIR=${PTEST_PATH}/blocks/sdr/test,-DGR4_ENABLE_SDR=OFF,soapysdr"
+PACKAGECONFIG[soapysdr] = "-DGR4_ENABLE_SDR=ON,-DGR4_ENABLE_SDR=OFF,soapysdr"
 
 do_install_ptest() {
     for d in ${B}/blocks/*/test; do
@@ -79,6 +95,8 @@ do_install_ptest() {
             install -m 0755 ${t} ${D}${PTEST_PATH}/blocks/${comp}/test/
         done
     done
+    # The graph-file cases, and the graphs they read (see EXTRA_OECMAKE).
+    python3 ${UNPACKDIR}/gen-graph-tests.py ${B} ${S} ${bindir}/rungraph ${D}${PTEST_PATH}
     install -d ${D}${PTEST_PATH}/library/algorithm/test
     install -m 0755 ${B}/library/algorithm/test/qa_* ${D}${PTEST_PATH}/library/algorithm/test/
     # The loopback Soapy module used by the qa_Soapy* tests is only built
@@ -98,9 +116,12 @@ do_install_ptest() {
 # subdirectory don't pick them up. Same pattern as gnuradio4-core.
 FILES:${PN} += "${libdir}/gnuradio-4/plugins/*Shared.so"
 
+# The graph-file cases run core's rungraph.
+RDEPENDS:${PN}-ptest += "gnuradio4-core"
+
 # The example graphs (blocks/examples) install as data that gr::loadGrc
 # reads, outside the default ${datadir}/${BPN}. qa_ExampleGraphs reads them
-# from here too (see EXTRA_OECMAKE above).
+# from here too (INSTALLED_EXAMPLE_GRAPHS_PATH, set in run-ptest).
 FILES:${PN} += "${datadir}/gnuradio-4.0/examples"
 FILES:${PN}-staticdev += "${libdir}/gnuradio-4/plugins/*Static.a"
 

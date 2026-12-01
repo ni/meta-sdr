@@ -8,7 +8,7 @@ DEPENDS = "volk gsl fftw python3 python3-six-native alsa-lib boost \
            python3-mako-native git-native gmp libsndfile1 \
            python3-packaging-native"
 
-#Available PACKAGECONFIG options are qtgui grc uhd logging orc ctrlport zeromq staticlibs
+#Available PACKAGECONFIG options are qtgui grc uhd ctrlport zeromq
 PACKAGECONFIG ??= "grc zeromq"
 
 # qtgui needs meta-qt6 (qtbase, qtsvg) and the qwt-qt6 and python3-pyqt6
@@ -16,11 +16,8 @@ PACKAGECONFIG ??= "grc zeromq"
 PACKAGECONFIG[qtgui] = "-DENABLE_GR_QTGUI=ON,-DENABLE_GR_QTGUI=OFF,qtbase qtsvg qwt-qt6"
 PACKAGECONFIG[grc] = "-DENABLE_GRC=ON,-DENABLE_GRC=OFF, , "
 PACKAGECONFIG[uhd] = "-DENABLE_GR_UHD=ON,-DENABLE_GR_UHD=OFF,uhd,"
-PACKAGECONFIG[logging] = "-DENABLE_GR_LOG=ON,-DENABLE_GR_LOG=OFF,log4cpp, "
-PACKAGECONFIG[orc] = "-DENABLE_ORC=ON,-DENABLE_ORC=OFF,orc, "
 PACKAGECONFIG[ctrlport] = "-DENABLE_GR_CTRLPORT=ON,-DENABLE_GR_CTRLPORT=OFF,thrift thrift-native, "
 PACKAGECONFIG[zeromq] = "-DENABLE_GR_ZEROMQ=ON,-DENABLE_GR_ZEROMQ=OFF,cppzmq python3-pyzmq, "
-PACKAGECONFIG[staticlibs] = "-DENABLE_STATIC_LIBS=ON,-DENABLE_STATIC_LIBS=OFF "
 
 inherit setuptools3-base cmake pkgconfig python3native mime mime-xdg ptest
 inherit ${@bb.utils.contains('PACKAGECONFIG', 'qtgui', 'qt6-cmake', '', d)}
@@ -221,7 +218,7 @@ PV = "3.11.0.0+git"
 
 FILESPATHPKG:prepend = "gnuradio-git:"
 
-SRCREV = "ec1bf153c9222eca81f59d4e063e73d525a51a1a"
+SRCREV = "ce7ce9da09eb654bab51f2c62fc1a1437d6e92dd"
 
 # Make it easy to test against branches
 GIT_BRANCH = "main"
@@ -230,34 +227,34 @@ GITHUB_USER = "gnuradio"
 SRC_URI = "git://github.com/${GITHUB_USER}/gnuradio.git;branch=${GIT_BRANCH};protocol=https \
            file://0001-Remove-paths-from-pc-files-that-contain-build-system.patch \
            file://0001-Don-t-use-the-value-of-PYTHON_EXECTUABLE-probed-at-b.patch \
-           file://0001-Add-a-sane-default-path-to-the-qa_wavfile-test.patch \
+           file://0001-gr-blocks-qa_wavfile-finds-its-test-files-without-sr.patch \
            file://0001-qa_type_conversions.py-This-test-fails-on-a-ZCU104-a.patch \
            file://0001-If-we-can-t-find-gr-newmod-in-the-test-directory-try.patch \
            file://0001-gr-qtgui-Don-t-build-the-fosphor-display-against-Ope.patch \
            file://run-ptest \
           "
 
+# PYBIND11_PYTHONLIBS_OVERWRITE is read by pybind11's FindPythonLibsNew.cmake,
+# not by gnuradio: with it off, pybind11 keeps the target Python include and
+# library paths passed in by python3native instead of replacing them with the
+# build host's (-Werror=poison-system-directories otherwise).
 EXTRA_OECMAKE = "\
                  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
                  -DPYBIND11_PYTHONLIBS_OVERWRITE=0 \
-                 -DENABLE_GR_ATSC=FALSE \
-                 -DENABLE_GR_FCD=OFF \
-                 -DENABLE_GR_WXGUI=OFF \
                  -DENABLE_GR_VIDEO_SDL=OFF \
                  -DENABLE_GR_DTV=OFF \
-                 -DENABLE_SPHINX=OFF -DENABLE_DOXYGEN=OFF \
-                 -DENABLE_ORC=OFF \
+                 -DENABLE_DOXYGEN=OFF \
                  -DENABLE_GR_VOCODER=OFF \
-                 -DENABLE_INTERNAL_VOLK=OFF \
-                 ${@bb.utils.contains('TUNE_FEATURES', 'neon', \
-                     '-Dhave_mfpu_neon=1', '-Dhave_mfpu_neon=0', d)} \
 "
+
+# Build the QA tests (testing-support, default ON upstream) only for ptest.
+EXTRA_OECMAKE += "-DENABLE_TESTING=${@bb.utils.contains('DISTRO_FEATURES', 'ptest', 'ON', 'OFF', d)}"
 do_install:append() {
     find ${D} -name "*.pyc" -exec rm {} \;
     find ${D} -name "*.pyo" -exec rm {} \;
 }
 
-# ENABLE_TESTING (default ON upstream) already builds the C++ QA binaries
+# ENABLE_TESTING (set above) already builds the C++ QA binaries
 # (<component>_qa_*, mostly named after their source file including its .cc,
 # and gr_fec_rstest) as part of the ordinary do_compile, and generates a
 # <test>_test.sh wrapper next to each Python QA test in the build tree. When cross compiling, GrTest.cmake
@@ -288,8 +285,8 @@ do_install_ptest() {
     # Helper modules and fixture files the Python QA tests load relative to
     # their own directory (run-ptest runs each test from its directory):
     # _qa_helper*.py and file_taps_loader.py are imported as local modules,
-    # qa_wavfile reads its .wav/.mp3 inputs from the current directory (see
-    # 0001-Add-a-sane-default-path-to-the-qa_wavfile-test.patch), and
+    # qa_wavfile reads its .wav/.mp3 inputs from its own directory (see
+    # 0001-gr-blocks-qa_wavfile-finds-its-test-files-without-sr.patch), and
     # qa_fecapi_ldpc reads ../../ldpc_alist/*.alist.
     cd ${S}
     for f in gr-fec/python/fec/_qa_helper*.py \
